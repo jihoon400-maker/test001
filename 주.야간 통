@@ -1,0 +1,240 @@
+cd 일좀_재대_하자
+git init
+git add .
+
+import React, { useState, useEffect, useMemo } from 'react';
+import { Contact, DuplicateGroup } from './types';
+import { exportToVCF, parseVCF } from './services/vCardService';
+import ContactItem from './components/ContactItem';
+import ContactEditor from './components/ContactEditor';
+import DuplicateManager from './components/DuplicateManager';
+
+const STORAGE_KEY = 'jdh_contacts_data';
+
+const App: React.FC = () => {
+  const [contacts, setContacts] = useState<Contact[]>([]);
+  const [searchTerm, setSearchTerm] = useState('');
+  const [editingContact, setEditingContact] = useState<Contact | null>(null);
+  const [isEditorOpen, setIsEditorOpen] = useState(false);
+  const [duplicateGroups, setDuplicateGroups] = useState<DuplicateGroup[]>([]);
+  const [showDedupe, setShowDedupe] = useState(false);
+
+  // 로컬 스토리지에서 데이터 로드
+  useEffect(() => {
+    const saved = localStorage.getItem(STORAGE_KEY);
+    if (saved) {
+      try {
+        setContacts(JSON.parse(saved));
+      } catch (e) {
+        console.error("Failed to parse saved data", e);
+      }
+    } else {
+      // 초기 더미 데이터 (테스트용)
+      setContacts([
+        { id: '1', name: '빡지훈', phone: '01012345678', organization: '최고야', note: '테스트 메모' },
+        { id: '2', name: '박지훈', phone: '01099998888', organization: '최고' }
+      ]);
+    }
+  }, []);
+
+  // 데이터 변경 시 로컬 스토리지 저장
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(contacts));
+  }, [contacts]);
+
+  const filteredContacts = useMemo(() => {
+    return contacts
+      .filter(c => 
+        c.name.toLowerCase().includes(searchTerm.toLowerCase()) || 
+        c.phone.includes(searchTerm)
+      )
+      .sort((a, b) => a.name.localeCompare(b.name, 'ko'));
+  }, [contacts, searchTerm]);
+
+  const handleAdd = () => {
+    setEditingContact(null);
+    setIsEditorOpen(true);
+  };
+
+  const handleEdit = (contact: Contact) => {
+    setEditingContact(contact);
+    setIsEditorOpen(true);
+  };
+
+  const handleDelete = (id: string) => {
+    if (confirm('정말로 이 연락처를 삭제하시겠습니까?')) {
+      setContacts(prev => prev.filter(c => c.id !== id));
+    }
+  };
+
+  const handleSaveContact = (contact: Contact) => {
+    setContacts(prev => {
+      const exists = prev.find(p => p.id === contact.id);
+      if (exists) {
+        return prev.map(p => p.id === contact.id ? contact : p);
+      }
+      return [...prev, contact];
+    });
+    setIsEditorOpen(false);
+  };
+
+  const handleExport = () => {
+    const vcfString = exportToVCF(contacts);
+    const blob = new Blob([vcfString], { type: 'text/vcard' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `연락처_백업_${new Date().toISOString().slice(0,10)}.vcf`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    alert('VCF 파일이 생성되었습니다. 삼성 연락처 앱에서 이 파일을 열어 동기화할 수 있습니다.');
+  };
+
+  const handleImport = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      const content = event.target?.result as string;
+      const imported = parseVCF(content);
+      
+      // 중복 체크 로직
+      const allContacts = [...contacts, ...imported];
+      const phoneMap = new Map<string, Contact[]>();
+      
+      allContacts.forEach(c => {
+        const normalized = c.phone.replace(/[^0-9]/g, '');
+        if (!phoneMap.has(normalized)) phoneMap.set(normalized, []);
+        phoneMap.get(normalized)!.push(c);
+      });
+
+      const duplicates: DuplicateGroup[] = [];
+      phoneMap.forEach((group, phone) => {
+        if (group.length > 1) {
+          duplicates.push({ phone, contacts: group });
+        }
+      });
+
+      if (duplicates.length > 0) {
+        setDuplicateGroups(duplicates);
+        setShowDedupe(true);
+      } else {
+        setContacts(allContacts);
+        alert(`${imported.length}개의 연락처를 가져왔습니다.`);
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const handleResolveDuplicates = (resolvedContacts: Contact[]) => {
+    // 중복되지 않은 기존 연락처들과 중복 해결된 연락처들을 합침
+    const duplicatePhones = new Set(duplicateGroups.map(g => g.phone));
+    const nonDuplicateContacts = contacts.filter(c => !duplicatePhones.has(c.phone.replace(/[^0-9]/g, '')));
+    
+    setContacts([...nonDuplicateContacts, ...resolvedContacts]);
+    setShowDedupe(false);
+    alert('중복 연락처가 정리되었습니다.');
+  };
+
+  return (
+    <div className="flex flex-col h-screen bg-gray-50 max-w-md mx-auto shadow-2xl overflow-hidden border-x border-gray-200">
+      {/* Header */}
+      <header className="bg-blue-600 text-white p-4 shadow-md sticky top-0 z-10">
+        <div className="flex justify-between items-center mb-2">
+          <span className="text-xs font-light tracking-widest opacity-80">제작자: 위대한 박지훈</span>
+          <span className="bg-white text-blue-600 text-[10px] px-2 py-0.5 rounded-full font-bold">Ver 1.0</span>
+        </div>
+        <h1 className="text-2xl font-bold tracking-tight">제대로 일 좀 하자</h1>
+      </header>
+
+      {/* Search & Actions */}
+      <div className="p-4 bg-white border-b border-gray-200">
+        <div className="relative mb-3">
+          <input 
+            type="text" 
+            placeholder="이름 또는 번호로 검색..."
+            className="w-full bg-gray-100 border-none rounded-xl px-4 py-3 pl-11 focus:ring-2 focus:ring-blue-500 transition-all outline-none"
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+          />
+          <svg className="w-5 h-5 text-gray-400 absolute left-4 top-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+          </svg>
+        </div>
+
+        <div className="flex gap-2">
+          <button 
+            onClick={handleExport}
+            className="flex-1 bg-green-600 text-white py-2 rounded-lg text-sm font-medium flex items-center justify-center gap-1 active:scale-95 transition-transform"
+          >
+            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/></svg>
+            내보내기 (VCF)
+          </button>
+          <label className="flex-1 bg-indigo-600 text-white py-2 rounded-lg text-sm font-medium flex items-center justify-center gap-1 cursor-pointer active:scale-95 transition-transform">
+            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/></svg>
+            가져오기
+            <input type="file" accept=".vcf" className="hidden" onChange={handleImport} />
+          </label>
+        </div>
+      </div>
+
+      {/* Contact List */}
+      <main className="flex-1 overflow-y-auto p-2 space-y-1">
+        {filteredContacts.length > 0 ? (
+          filteredContacts.map(contact => (
+            <ContactItem 
+              key={contact.id} 
+              contact={contact} 
+              onEdit={() => handleEdit(contact)}
+              onDelete={() => handleDelete(contact.id)}
+            />
+          ))
+        ) : (
+          <div className="flex flex-col items-center justify-center h-64 text-gray-400">
+            <svg className="w-16 h-16 mb-2 opacity-20" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/></svg>
+            <p>연락처가 없습니다.</p>
+          </div>
+        )}
+      </main>
+
+      {/* Floating Action Button */}
+      <button 
+        onClick={handleAdd}
+        className="fixed bottom-6 right-6 w-14 h-14 bg-blue-600 text-white rounded-full shadow-xl flex items-center justify-center active:scale-90 transition-transform z-20"
+      >
+        <svg className="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 4v16m8-8H4" />
+        </svg>
+      </button>
+
+      {/* Footer Info */}
+      <footer className="p-2 text-center text-[10px] text-gray-400 bg-white border-t">
+        본 앱은 모바일 전용이며 VCF 파일을 통해 삼성 연락처와 완벽 호환됩니다.
+      </footer>
+
+      {/* Modals */}
+      {isEditorOpen && (
+        <ContactEditor 
+          contact={editingContact} 
+          onSave={handleSaveContact} 
+          onClose={() => setIsEditorOpen(false)} 
+        />
+      )}
+      
+      {showDedupe && (
+        <DuplicateManager 
+          groups={duplicateGroups} 
+          onConfirm={handleResolveDuplicates} 
+          onCancel={() => setShowDedupe(false)}
+        />
+      )}
+    </div>
+  );
+};
+
+export default App;
+git status
+
